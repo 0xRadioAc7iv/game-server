@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"strings"
 	"sync"
 	"time"
 )
@@ -20,7 +19,7 @@ var pending = map[uint64]*PendingSession{}
 // Connected clients
 var sessions = map[uint64]*Session{}
 
-// Reverse Index of Pending and Session Maps
+// Reverse Index of pending
 var addrToPending = map[string]uint64{}
 
 func main() {
@@ -42,7 +41,7 @@ func main() {
 
 	fmt.Printf("UDP server listening on %s\n", conn.LocalAddr().String())
 
-	buffer := make([]byte, 1024)
+	buffer := make([]byte, 1200)
 	for {
 		n, remoteAddr, err := conn.ReadFromUDP(buffer)
 		if err != nil {
@@ -50,8 +49,15 @@ func main() {
 			continue
 		}
 
-		message := string(buffer[:n])
-		go handleMessage(conn, remoteAddr, message)
+		pktBytes := make([]byte, n)
+		copy(pktBytes, buffer[:n])
+
+		packet := ParsePacket(pktBytes, n)
+		if packet == nil {
+			return
+		}
+
+		go handleMessage(conn, remoteAddr, packet)
 	}
 }
 
@@ -78,22 +84,14 @@ func handlePendingTimeoutCleanup(ctx context.Context) {
 	}
 }
 
-func handleMessage(conn *net.UDPConn, remoteAddr *net.UDPAddr, message string) {
-	msgParts := strings.Split(message, "|")
-
-	switch msgParts[0] {
-	case "SYN":
+func handleMessage(conn *net.UDPConn, remoteAddr *net.UDPAddr, packet *Packet) {
+	switch packet.PkType {
+	case PK_SYN:
 		handleSYN(conn, remoteAddr)
-	case "ACK":
-		if len(msgParts) < 2 {
-			return
-		}
-		handleACK(remoteAddr, msgParts[1])
-	case "CONN_CLOSE":
-		if len(msgParts) < 2 {
-			return
-		}
-		handleConnectionClose(msgParts[1])
+	case PK_ACK:
+		handleACK(remoteAddr, packet.ConnID)
+	case PK_DISCONNECT:
+		handleConnectionClose(packet.ConnID)
 	default:
 		return
 	}
@@ -106,7 +104,7 @@ func handleSYN(conn *net.UDPConn, addr *net.UDPAddr) {
 	if existingID, ok := addrToPending[addrStr]; ok {
 		stateMut.Unlock()
 
-		msg := strings.Join([]string{"SYN_ACK", fmt.Sprint(existingID)}, "|")
+		msg := BuildPacket(&Packet{ConnID: existingID, PkType: PK_SYNACK, Seq: 0, Payload: nil})
 		_ = writeToConn(conn, addr, msg)
 		return
 	}
@@ -117,16 +115,11 @@ func handleSYN(conn *net.UDPConn, addr *net.UDPAddr) {
 	addrToPending[addr.String()] = connId
 	stateMut.Unlock()
 
-	msg := strings.Join([]string{"SYN_ACK", fmt.Sprint(connId)}, "|")
+	msg := BuildPacket(&Packet{ConnID: connId, PkType: PK_SYNACK, Seq: 0, Payload: nil})
 	_ = writeToConn(conn, addr, msg)
 }
 
-func handleACK(addr *net.UDPAddr, msg string) {
-	connId, err := StringToUint64(msg)
-	if err != nil {
-		return
-	}
-
+func handleACK(addr *net.UDPAddr, connId uint64) {
 	stateMut.Lock()
 	defer stateMut.Unlock()
 
@@ -147,12 +140,7 @@ func handleACK(addr *net.UDPAddr, msg string) {
 	fmt.Println("New Connection:", connId)
 }
 
-func handleConnectionClose(msg string) {
-	connId, err := StringToUint64(msg)
-	if err != nil {
-		return
-	}
-
+func handleConnectionClose(connId uint64) {
 	stateMut.Lock()
 	defer stateMut.Unlock()
 
@@ -164,7 +152,7 @@ func handleConnectionClose(msg string) {
 	fmt.Println("Connection Closed:", connId)
 }
 
-func writeToConn(conn *net.UDPConn, addr *net.UDPAddr, data string) error {
-	_, err := conn.WriteToUDP([]byte(data), addr)
+func writeToConn(conn *net.UDPConn, addr *net.UDPAddr, data []byte) error {
+	_, err := conn.WriteToUDP(data, addr)
 	return err
 }
