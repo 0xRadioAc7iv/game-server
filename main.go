@@ -10,6 +10,7 @@ import (
 )
 
 const ACK_TIMEOUT = 5 * time.Second
+const SESSION_TIMEOUT = 15 * time.Second
 
 var stateMut sync.Mutex
 
@@ -38,6 +39,10 @@ func main() {
 	timeoutCtx, cancel := context.WithCancel(context.Background())
 	go handlePendingTimeoutCleanup(timeoutCtx)
 	defer cancel()
+
+	sessionCleanupCtx, sessionCleanupCancel := context.WithCancel(context.Background())
+	go handleSessionCleanup(sessionCleanupCtx)
+	defer sessionCleanupCancel()
 
 	fmt.Printf("UDP server listening on %s\n", conn.LocalAddr().String())
 
@@ -84,12 +89,40 @@ func handlePendingTimeoutCleanup(ctx context.Context) {
 	}
 }
 
+func handleSessionCleanup(ctx context.Context) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ticker.C:
+			now := time.Now()
+
+			stateMut.Lock()
+			for id, s := range sessions {
+				if now.Sub(s.lastSeen) > SESSION_TIMEOUT {
+					delete(sessions, id)
+					fmt.Println("Session timed out:", id)
+				}
+			}
+			stateMut.Unlock()
+
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
 func handleMessage(conn *net.UDPConn, remoteAddr *net.UDPAddr, packet *Packet) {
 	switch packet.PkType {
 	case PK_SYN:
 		handleSYN(conn, remoteAddr)
 	case PK_ACK:
 		handleACK(remoteAddr, packet.ConnID)
+	case PK_INPUT:
+		handleInput(remoteAddr, packet)
+	case PK_PING:
+		handlePing(conn, remoteAddr, packet.ConnID)
 	case PK_DISCONNECT:
 		handleConnectionClose(packet.ConnID)
 	default:
@@ -105,7 +138,7 @@ func handleSYN(conn *net.UDPConn, addr *net.UDPAddr) {
 		stateMut.Unlock()
 
 		msg := BuildPacket(&Packet{ConnID: existingID, PkType: PK_SYNACK, Seq: 0, Payload: nil})
-		_ = writeToConn(conn, addr, msg)
+		writeToConn(conn, addr, msg)
 		return
 	}
 
@@ -116,7 +149,7 @@ func handleSYN(conn *net.UDPConn, addr *net.UDPAddr) {
 	stateMut.Unlock()
 
 	msg := BuildPacket(&Packet{ConnID: connId, PkType: PK_SYNACK, Seq: 0, Payload: nil})
-	_ = writeToConn(conn, addr, msg)
+	writeToConn(conn, addr, msg)
 }
 
 func handleACK(addr *net.UDPAddr, connId uint64) {
@@ -134,10 +167,44 @@ func handleACK(addr *net.UDPAddr, connId uint64) {
 		return
 	}
 
-	sessions[connId] = &Session{id: connId, addr: addr}
+	sessions[connId] = &Session{id: connId, addr: addr, lastRecvSeq: 0, sendSeq: 0}
 	delete(pending, connId)
 	delete(addrToPending, addr.String())
 	fmt.Println("New Connection:", connId)
+}
+
+func handleInput(addr *net.UDPAddr, pk *Packet) {
+	stateMut.Lock()
+	defer stateMut.Unlock()
+
+	s, ok := sessions[pk.ConnID]
+	if !ok {
+		return
+	}
+
+	if pk.Seq <= s.lastRecvSeq {
+		return
+	}
+
+	s.lastSeen = time.Now()
+
+	// TODO - Handle Input and Update State here (add to the Input Buffer)
+
+	s.lastRecvSeq = pk.Seq
+}
+
+func handlePing(conn *net.UDPConn, addr *net.UDPAddr, connId uint64) {
+	stateMut.Lock()
+	defer stateMut.Unlock()
+
+	s, ok := sessions[connId]
+	if !ok {
+		return
+	}
+
+	s.lastSeen = time.Now()
+	msg := BuildPacket(&Packet{ConnID: connId, PkType: PK_PING, Seq: 0, Payload: nil})
+	writeToConn(conn, addr, msg)
 }
 
 func handleConnectionClose(connId uint64) {
@@ -152,7 +219,6 @@ func handleConnectionClose(connId uint64) {
 	fmt.Println("Connection Closed:", connId)
 }
 
-func writeToConn(conn *net.UDPConn, addr *net.UDPAddr, data []byte) error {
-	_, err := conn.WriteToUDP(data, addr)
-	return err
+func writeToConn(conn *net.UDPConn, addr *net.UDPAddr, data []byte) {
+	_, _ = conn.WriteToUDP(data, addr)
 }

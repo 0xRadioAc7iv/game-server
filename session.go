@@ -8,8 +8,11 @@ import (
 )
 
 type Session struct {
-	id   uint64
-	addr *net.UDPAddr
+	id          uint64
+	addr        *net.UDPAddr
+	lastRecvSeq uint32
+	sendSeq     uint32
+	lastSeen    time.Time
 }
 
 type PendingSession struct {
