@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"sync"
@@ -12,18 +14,41 @@ import (
 const ACK_TIMEOUT = 5 * time.Second
 const SESSION_TIMEOUT = 15 * time.Second
 
+const MIN_TICK_RATE = 30
+const MAX_TICK_RATE = 128
+
 var stateMut sync.Mutex
 
 // Clients in handshake phase
-var pending = map[uint64]*PendingSession{}
+var pending map[uint64]*PendingSession
 
 // Connected clients
-var sessions = map[uint64]*Session{}
+var sessions map[uint64]*Session
 
 // Reverse Index of pending
-var addrToPending = map[string]uint64{}
+var addrToPending map[string]uint64
+
+// Server "Authoritative" state of all the connected clients
+var state map[uint64]*ClientState
+
+// This is the place where the inputs are aggregated
+// before they are validated and added to the server state
+var inputBuffer map[uint64]ClientInput
 
 func main() {
+	tickRate := *flag.Uint("tick", 64, "Server's Tick Rate")
+
+	if tickRate < MIN_TICK_RATE || tickRate > MAX_TICK_RATE {
+		fmt.Printf("Tick rate should be between 30 and 128")
+		return
+	}
+
+	pending = make(map[uint64]*PendingSession)
+	sessions = make(map[uint64]*Session)
+	addrToPending = make(map[string]uint64)
+	state = make(map[uint64]*ClientState)
+	inputBuffer = make(map[uint64]ClientInput)
+
 	addr, err := net.ResolveUDPAddr("udp", "localhost:3000")
 	if err != nil {
 		fmt.Println("Error resolving UDP address:", err)
@@ -43,6 +68,10 @@ func main() {
 	sessionCleanupCtx, sessionCleanupCancel := context.WithCancel(context.Background())
 	go handleSessionCleanup(sessionCleanupCtx)
 	defer sessionCleanupCancel()
+
+	tickCtx, tickCancel := context.WithCancel(context.Background())
+	go handleServerTick(tickCtx, tickRate)
+	defer tickCancel()
 
 	fmt.Printf("UDP server listening on %s\n", conn.LocalAddr().String())
 
@@ -113,14 +142,103 @@ func handleSessionCleanup(ctx context.Context) {
 	}
 }
 
+func handleServerTick(ctx context.Context, tickRate uint) {
+	ticker := time.NewTicker(time.Second / time.Duration(tickRate))
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ticker.C:
+			stateMut.Lock()
+
+			localInputs := make(map[uint64]ClientInput, len(inputBuffer))
+			for id, in := range inputBuffer {
+				localInputs[id] = in
+			}
+			clear(inputBuffer)
+
+			localSessions := make(map[uint64]*Session, len(sessions))
+			for id, s := range sessions {
+				localSessions[id] = s
+			}
+
+			stateMut.Unlock()
+
+			diffs := make(map[uint64]*ClientState)
+
+			for connId, input := range localInputs {
+				_, ok := localSessions[connId]
+				if !ok {
+					continue
+				}
+
+				oldState := state[connId]
+				if oldState == nil {
+					continue
+				}
+
+				validated := validateInput(oldState, input, tickRate)
+				updated := &ClientState{
+					posX: oldState.posX + validated.dX,
+					posY: oldState.posY + validated.dY,
+				}
+
+				if oldState.posX != updated.posX || oldState.posY != updated.posY {
+					state[connId] = updated
+					diffs[connId] = updated
+				}
+			}
+
+			if len(diffs) > 0 {
+				broadcastDiffs(localSessions, diffs)
+			}
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func validateInput(current *ClientState, input ClientInput, tickRate uint) ClientInput {
+	// TODO - adjust this later
+	maxSpeed := 5.0 // units per second
+	dt := 1.0 / float64(tickRate)
+	maxMove := maxSpeed * dt
+
+	mag := math.Sqrt(float64(input.dX*input.dX + input.dY*input.dY))
+	if mag > maxMove {
+		scale := maxMove / mag
+		input.dX = int64(float64(input.dX) * scale)
+		input.dY = int64(float64(input.dY) * scale)
+	}
+
+	return input
+}
+
+func broadcastDiffs(sessions map[uint64]*Session, diffs map[uint64]*ClientState) {
+	for _, s := range sessions {
+		payload := EncodeStateDiff(diffs)
+
+		packet := BuildPacket(&Packet{
+			ConnID:  s.id,
+			PkType:  PK_STATE,
+			Seq:     s.sendSeq + 1,
+			Payload: payload,
+		})
+
+		s.sendSeq++
+
+		writeToConn(s.conn, s.addr, packet)
+	}
+}
+
 func handleMessage(conn *net.UDPConn, remoteAddr *net.UDPAddr, packet *Packet) {
 	switch packet.PkType {
 	case PK_SYN:
 		handleSYN(conn, remoteAddr)
 	case PK_ACK:
-		handleACK(remoteAddr, packet.ConnID)
+		handleACK(conn, remoteAddr, packet.ConnID)
 	case PK_INPUT:
-		handleInput(remoteAddr, packet)
+		handleInput(packet)
 	case PK_PING:
 		handlePing(conn, remoteAddr, packet.ConnID)
 	case PK_DISCONNECT:
@@ -152,7 +270,7 @@ func handleSYN(conn *net.UDPConn, addr *net.UDPAddr) {
 	writeToConn(conn, addr, msg)
 }
 
-func handleACK(addr *net.UDPAddr, connId uint64) {
+func handleACK(conn *net.UDPConn, addr *net.UDPAddr, connId uint64) {
 	stateMut.Lock()
 	defer stateMut.Unlock()
 
@@ -167,13 +285,13 @@ func handleACK(addr *net.UDPAddr, connId uint64) {
 		return
 	}
 
-	sessions[connId] = &Session{id: connId, addr: addr, lastRecvSeq: 0, sendSeq: 0}
+	sessions[connId] = &Session{id: connId, conn: conn, addr: addr, lastRecvSeq: 0, sendSeq: 0}
 	delete(pending, connId)
 	delete(addrToPending, addr.String())
 	fmt.Println("New Connection:", connId)
 }
 
-func handleInput(addr *net.UDPAddr, pk *Packet) {
+func handleInput(pk *Packet) {
 	stateMut.Lock()
 	defer stateMut.Unlock()
 
@@ -188,7 +306,8 @@ func handleInput(addr *net.UDPAddr, pk *Packet) {
 
 	s.lastSeen = time.Now()
 
-	// TODO - Handle Input and Update State here (add to the Input Buffer)
+	clientInput := ParseClientInput(pk.Payload)
+	inputBuffer[pk.ConnID] = *clientInput
 
 	s.lastRecvSeq = pk.Seq
 }

@@ -9,6 +9,7 @@ import (
 
 type Session struct {
 	id          uint64
+	conn        *net.UDPConn
 	addr        *net.UDPAddr
 	lastRecvSeq uint32
 	sendSeq     uint32
