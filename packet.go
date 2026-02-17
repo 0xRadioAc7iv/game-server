@@ -1,8 +1,16 @@
 package main
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"net"
+)
 
 type PacketType int8
+
+type IncomingPacket struct {
+	packet     *Packet
+	remoteAddr *net.UDPAddr
+}
 
 type Packet struct {
 	ConnID  uint64
