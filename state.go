@@ -14,7 +14,7 @@ type ClientInput struct {
 
 func ParseClientState(stateBytes []byte) *ClientState {
 	posX := binary.BigEndian.Uint64(stateBytes[0:8])
-	posY := binary.BigEndian.Uint64(stateBytes[0:8])
+	posY := binary.BigEndian.Uint64(stateBytes[8:16])
 
 	return &ClientState{
 		posX: int64(posX),
@@ -24,7 +24,7 @@ func ParseClientState(stateBytes []byte) *ClientState {
 
 func ParseClientInput(stateBytes []byte) *ClientInput {
 	dX := binary.BigEndian.Uint64(stateBytes[0:8])
-	dY := binary.BigEndian.Uint64(stateBytes[0:8])
+	dY := binary.BigEndian.Uint64(stateBytes[8:16])
 
 	return &ClientInput{
 		dX: int64(dX),

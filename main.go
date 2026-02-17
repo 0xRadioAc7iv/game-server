@@ -11,7 +11,7 @@ import (
 )
 
 const ACK_TIMEOUT = 5 * time.Second
-const SESSION_TIMEOUT = 15 * time.Second
+const SESSION_TIMEOUT = 30 * time.Second
 
 const MIN_TICK_RATE = 30
 const MAX_TICK_RATE = 128
@@ -263,6 +263,10 @@ func handleACK(
 
 	state[connId] = &ClientState{}
 
+	initial := make(map[uint64]*ClientState)
+	initial[connId] = state[connId]
+	broadcastDiffs(sessions, initial)
+
 	delete(pending, connId)
 	delete(addrToPending, addr.String())
 
@@ -326,7 +330,7 @@ func handleConnectionClose(
 
 func validateInput(input ClientInput, tickRate uint) ClientInput {
 	// TODO - adjust this later
-	maxSpeed := 5.0 // units per second
+	maxSpeed := 500.0 // units per second
 	dt := 1.0 / float64(tickRate)
 	maxMove := maxSpeed * dt
 
