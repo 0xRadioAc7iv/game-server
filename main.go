@@ -329,7 +329,6 @@ func handleConnectionClose(
 }
 
 func validateInput(input ClientInput, tickRate uint) ClientInput {
-	// TODO - adjust this later
 	maxSpeed := 500.0 // units per second
 	dt := 1.0 / float64(tickRate)
 	maxMove := maxSpeed * dt
