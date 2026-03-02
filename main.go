@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"log"
 	"math"
 	"net"
 	"os"
@@ -25,15 +26,19 @@ func main() {
 		return
 	}
 
-	addr, err := net.ResolveUDPAddr("udp", "localhost:3000")
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "3000"
+	}
+
+	addr, err := net.ResolveUDPAddr("udp", ":"+port)
 	if err != nil {
-		fmt.Println("Error resolving UDP address:", err)
-		os.Exit(1)
+		log.Fatal(err)
 	}
 
 	conn, err := net.ListenUDP("udp", addr)
 	if err != nil {
-		os.Exit(1)
+		log.Fatal(err)
 	}
 	defer conn.Close()
 
@@ -336,8 +341,8 @@ func validateInput(input ClientInput, tickRate uint) ClientInput {
 	mag := math.Sqrt(float64(input.dX*input.dX + input.dY*input.dY))
 	if mag > maxMove {
 		scale := maxMove / mag
-		input.dX = int64(float64(input.dX) * scale)
-		input.dY = int64(float64(input.dY) * scale)
+		input.dX = int32(float64(input.dX) * scale)
+		input.dY = int32(float64(input.dY) * scale)
 	}
 
 	return input

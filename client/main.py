@@ -3,7 +3,7 @@ from packet import *
 import pygame
 import socket
 
-WIDTH, HEIGHT = 1280, 720
+WIDTH, HEIGHT = 600, 600
 FPS = 60
 PLAYER_RADIUS = 10
 MOVE_SPEED = 1000  # per frame input step

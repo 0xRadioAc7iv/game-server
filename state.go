@@ -3,13 +3,13 @@ package main
 import "encoding/binary"
 
 type ClientState struct {
-	posX int64
-	posY int64
+	posX int32
+	posY int32
 }
 
 type ClientInput struct {
-	dX int64
-	dY int64
+	dX int32
+	dY int32
 }
 
 func ParseClientState(stateBytes []byte) *ClientState {
@@ -17,8 +17,8 @@ func ParseClientState(stateBytes []byte) *ClientState {
 	posY := binary.BigEndian.Uint64(stateBytes[8:16])
 
 	return &ClientState{
-		posX: int64(posX),
-		posY: int64(posY),
+		posX: int32(posX),
+		posY: int32(posY),
 	}
 }
 
@@ -27,8 +27,8 @@ func ParseClientInput(stateBytes []byte) *ClientInput {
 	dY := binary.BigEndian.Uint64(stateBytes[8:16])
 
 	return &ClientInput{
-		dX: int64(dX),
-		dY: int64(dY),
+		dX: int32(dX),
+		dY: int32(dY),
 	}
 }
 
